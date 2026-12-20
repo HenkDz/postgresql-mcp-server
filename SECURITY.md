@@ -37,7 +37,7 @@ Lexical validation is a usability guard, not the security boundary. The PostgreS
 
 Connections are pooled and reused across tool calls. Every checked-out connection is reset with `DISCARD ALL` before it returns to the pool, which drops session-level settings, advisory locks, temporary objects, prepared statements, and `LISTEN` registrations left by a previous call. If the reset fails, the connection is destroyed instead of being reused. Connections that hit a client-side query timeout are also destroyed. Startup limits such as the statement and lock timeouts are applied as connection parameters and survive the reset.
 
-Per-call `timeout` values on `pg_execute_query` and `pg_execute_sql` are enforced both on the client and on the server, through a transaction-local `statement_timeout`.
+Per-call `timeout` values on `pg_execute_query` and `pg_execute_sql` are enforced both on the client and on the server, through a transaction-local `statement_timeout`. A per-call value can only shorten the configured query and statement timeouts, never extend them.
 
 ## Known Limits
 

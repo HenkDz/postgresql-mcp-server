@@ -14,7 +14,7 @@
 
 ### Fixes
 
-- Per-call `timeout` values on `pg_execute_query` and `pg_execute_sql` were ignored before this release. They are now enforced on the client and as a transaction-local `statement_timeout`.
+- Per-call `timeout` values on `pg_execute_query` and `pg_execute_sql` were ignored before this release. They are now enforced on the client and as a transaction-local `statement_timeout`, and they can only shorten, never extend, the configured server limits.
 - The SQL lexer now treats a `$` that continues an identifier the way PostgreSQL does.
 
 ### Breaking changes

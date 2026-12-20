@@ -255,6 +255,8 @@ describe('executeQueryTool', () => {
     };
     vi.spyOn(DatabaseConnection, 'getInstance').mockReturnValue(mockDb as unknown as DatabaseConnection);
 
+    (mockDb as Record<string, unknown>).capQueryTimeout = vi.fn((requested: number) => Math.min(requested, 800));
+
     const result = await executeQueryTool.execute({
       operation: 'select',
       query: 'SELECT * FROM users WHERE id = $1',
@@ -267,7 +269,7 @@ describe('executeQueryTool', () => {
     expect(query).toHaveBeenCalledWith({
       text: 'SELECT * FROM (SELECT * FROM users WHERE id = $1) AS mcp_query LIMIT $2',
       values: [1, 100],
-      query_timeout: 1000,
+      query_timeout: 800,
       queryMode: 'extended'
     });
   });
@@ -425,6 +427,8 @@ describe('executeSqlTool', () => {
       disconnect: vi.fn().mockResolvedValue(undefined)
     };
     vi.spyOn(DatabaseConnection, 'getInstance').mockReturnValue(mockDb as unknown as DatabaseConnection);
+
+    (mockDb as Record<string, unknown>).capQueryTimeout = vi.fn((requested: number) => requested);
 
     const result = await executeSqlTool.execute({
       sql: 'SELECT * FROM users WHERE id = $1',

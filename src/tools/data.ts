@@ -92,6 +92,7 @@ async function executeQuery(
 
     const resolvedConnectionString = getConnectionString(input.connectionString);
     await db.connect(resolvedConnectionString);
+    const queryTimeout = timeout === undefined ? undefined : db.capQueryTimeout(timeout);
 
     const queryParams = parameters || [];
 
@@ -100,7 +101,7 @@ async function executeQuery(
         const limitPlaceholder = `$${queryParams.length + 1}`;
         const finalQuery = `SELECT * FROM (${normalizedQuery}) AS mcp_query LIMIT ${limitPlaceholder}`;
         return await db.transaction(async (client) => {
-          const result = await client.query(createQueryConfig(finalQuery, [...queryParams, limit], timeout, { singleStatement: true }));
+          const result = await client.query(createQueryConfig(finalQuery, [...queryParams, limit], queryTimeout, { singleStatement: true }));
           return {
             operation: 'select',
             rowCount: result.rows.length,
@@ -113,7 +114,7 @@ async function executeQuery(
         // Wrap the query in a COUNT to get total rows
         const countQuery = `SELECT COUNT(*) as total FROM (${normalizedQuery}) as subquery`;
         return await db.transaction(async (client) => {
-          const result = await client.query<{ total: number }>(createQueryConfig(countQuery, queryParams, timeout, { singleStatement: true }));
+          const result = await client.query<{ total: number }>(createQueryConfig(countQuery, queryParams, queryTimeout, { singleStatement: true }));
           return {
             operation: 'count',
             rowCount: 1,
@@ -126,7 +127,7 @@ async function executeQuery(
         // Wrap the query in an EXISTS check
         const existsQuery = `SELECT EXISTS (${normalizedQuery}) as exists`;
         return await db.transaction(async (client) => {
-          const result = await client.query<{ exists: boolean }>(createQueryConfig(existsQuery, queryParams, timeout, { singleStatement: true }));
+          const result = await client.query<{ exists: boolean }>(createQueryConfig(existsQuery, queryParams, queryTimeout, { singleStatement: true }));
           return {
             operation: 'exists',
             rowCount: 1,
@@ -480,12 +481,13 @@ async function executeSql(
     validateArbitrarySqlExecutionShape(input);
     const resolvedConnectionString = getConnectionString(input.connectionString);
     await db.connect(resolvedConnectionString);
+    const queryTimeout = timeout === undefined ? undefined : db.capQueryTimeout(timeout);
 
     const queryOptions = timeout ? { timeout } : {};
 
     if (transactional) {
       return await db.transaction(async (client) => {
-        const result = await client.query(createQueryConfig(sql, parameters || [], timeout));
+        const result = await client.query(createQueryConfig(sql, parameters || [], queryTimeout));
 
         if (expectRows) {
           const limited = limitOutputRows(result.rows, maxRows);

@@ -51,8 +51,21 @@ export const SESSION_RESET_SQL = 'DISCARD ALL';
 export interface TransactionOptions {
   /** Run inside BEGIN READ ONLY and always end with ROLLBACK. */
   readOnly?: boolean;
-  /** Server-side statement timeout applied with SET LOCAL semantics for this transaction only. */
+  /**
+   * Server-side statement timeout applied with SET LOCAL semantics for this transaction only.
+   * It is capped at the configured connection statement timeout.
+   */
   statementTimeoutMs?: number;
+}
+
+/**
+ * Per-call timeouts may only shorten the operator-configured ceiling, never extend it.
+ */
+function capTimeout(requested: number | undefined, ceiling: number | undefined): number | undefined {
+  if (requested === undefined) {
+    return ceiling;
+  }
+  return ceiling === undefined ? requested : Math.min(requested, ceiling);
 }
 
 function isClientReadTimeout(error: unknown): boolean {
@@ -423,7 +436,7 @@ export class DatabaseConnection {
         values
       };
 
-      const queryTimeout = options.timeout ?? this.connectionOptions.queryTimeout;
+      const queryTimeout = capTimeout(options.timeout, this.connectionOptions.queryTimeout);
       if (queryTimeout !== undefined) {
         queryConfig.query_timeout = queryTimeout;
       }
@@ -442,6 +455,13 @@ export class DatabaseConnection {
         await this.resetAndReleaseClient(client, destroyError);
       }
     }
+  }
+
+  /**
+   * Bound a caller-requested client-side query timeout by the configured connection query timeout.
+   */
+  public capQueryTimeout(requested: number): number {
+    return capTimeout(requested, this.connectionOptions.queryTimeout) ?? requested;
   }
 
   /**
@@ -512,7 +532,8 @@ export class DatabaseConnection {
     try {
       await client.query(options.readOnly ? 'BEGIN READ ONLY' : 'BEGIN');
       if (options.statementTimeoutMs !== undefined) {
-        await client.query("SELECT set_config('statement_timeout', $1, true)", [String(options.statementTimeoutMs)]);
+        const statementTimeout = capTimeout(options.statementTimeoutMs, this.connectionOptions.statementTimeout);
+        await client.query("SELECT set_config('statement_timeout', $1, true)", [String(statementTimeout)]);
       }
       const result = await callback(client);
       // A read-only transaction has nothing to persist. Rolling back also reverts any

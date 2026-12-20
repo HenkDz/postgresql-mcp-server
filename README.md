@@ -22,7 +22,7 @@ Version 2.0.0 introduces security boundaries that intentionally change default b
 - User and target identifiers are restricted to safe simple PostgreSQL identifiers.
 - `pg_execute_query` and the EXPLAIN tools always run as a single statement inside a PostgreSQL `READ ONLY` transaction that is rolled back, in every security mode and with any `enabledTools` allow-list. Queries that previously relied on side effects through this tool now fail; use `pg_execute_mutation` or `pg_execute_sql` with the matching security mode instead.
 - Pooled connections are reset with `DISCARD ALL` between tool calls, so session settings, temporary tables, prepared statements, and advisory locks no longer persist from one call to the next.
-- Per-call `timeout` values are now enforced (client-side and as a transaction-local `statement_timeout`); previously they were ignored.
+- Per-call `timeout` values are now enforced (client-side and as a transaction-local `statement_timeout`) and capped at the configured limits; previously they were ignored.
 - Node.js 20 or later is required. Node.js 18 is no longer supported.
 - Tool input validation uses Zod 4, so some validation error messages are worded differently.
 

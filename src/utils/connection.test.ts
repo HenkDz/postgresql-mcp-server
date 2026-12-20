@@ -155,6 +155,34 @@ describe('DatabaseConnection lifecycle', () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
+  it('never lets per-call timeouts exceed the configured connection limits', async () => {
+    const db = DatabaseConnection.getInstance();
+    const release = vi.fn();
+    const client = { query: vi.fn().mockResolvedValue({ rows: [] }), release };
+    const pool = { connect: vi.fn().mockResolvedValue(client) };
+
+    (db as unknown as { pool: typeof pool; connectionString: string }).pool = pool;
+    (db as unknown as { connectionString: string }).connectionString = 'postgresql://test';
+    (db as unknown as { connectionOptions: Record<string, number> }).connectionOptions = {
+      statementTimeout: 60000,
+      queryTimeout: 65000
+    };
+
+    await db.transaction(async () => undefined, { readOnly: true, statementTimeoutMs: 999999999 });
+    expect(client.query).toHaveBeenNthCalledWith(2, "SELECT set_config('statement_timeout', $1, true)", ['60000']);
+
+    client.query.mockClear();
+    await db.transaction(async () => undefined, { readOnly: true, statementTimeoutMs: 500 });
+    expect(client.query).toHaveBeenNthCalledWith(2, "SELECT set_config('statement_timeout', $1, true)", ['500']);
+
+    client.query.mockClear();
+    await db.query('SELECT 1', [], { timeout: 999999999 });
+    expect(client.query).toHaveBeenNthCalledWith(1, { text: 'SELECT 1', values: [], query_timeout: 65000 });
+
+    expect(db.capQueryTimeout(999999999)).toBe(65000);
+    expect(db.capQueryTimeout(250)).toBe(250);
+  });
+
   it('rejects invalid transaction statement timeouts before checking out a client', async () => {
     const db = DatabaseConnection.getInstance();
     const pool = { connect: vi.fn() };
