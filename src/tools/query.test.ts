@@ -28,7 +28,10 @@ describe('manageQueryTool', () => {
 
     expect(result.isError).toBeUndefined();
     expect(mockDb.transaction).toHaveBeenCalledWith(expect.any(Function), { readOnly: true });
-    expect(query).toHaveBeenCalledWith('EXPLAIN (COSTS false, FORMAT JSON) SELECT * FROM users WHERE email = $1');
+    expect(query).toHaveBeenCalledWith({
+      text: 'EXPLAIN (COSTS false, FORMAT JSON) SELECT * FROM users WHERE email = $1',
+      queryMode: 'extended'
+    });
   });
 
   it('redacts echoed EXPLAIN SQL in successful responses', async () => {

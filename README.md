@@ -20,13 +20,20 @@ Version 2.0.0 introduces security boundaries that intentionally change default b
 - Multi-statement `pg_execute_sql` calls must use `transactional: true`, `expectRows: false`, and no bind `parameters`.
 - Tool schemas reject unknown fields, so misspelled or unintended inputs fail before connection resolution.
 - User and target identifiers are restricted to safe simple PostgreSQL identifiers.
+- `pg_execute_query` and the EXPLAIN tools always run as a single statement inside a PostgreSQL `READ ONLY` transaction that is rolled back, in every security mode and with any `enabledTools` allow-list. Queries that previously relied on side effects through this tool now fail; use `pg_execute_mutation` or `pg_execute_sql` with the matching security mode instead.
+- Pooled connections are reset with `DISCARD ALL` between tool calls, so session settings, temporary tables, prepared statements, and advisory locks no longer persist from one call to the next.
+- Per-call `timeout` values are now enforced (client-side and as a transaction-local `statement_timeout`); previously they were ignored.
+- Node.js 20 or later is required. Node.js 18 is no longer supported.
+- Tool input validation uses Zod 4, so some validation error messages are worded differently.
 
-For the non-breaking security patch line, use `@henkey/postgres-mcp-server@1.0.7`.
+Upgrade from 1.x: an existing tools configuration that only lists `enabledTools` keeps working and now starts in `readonly` mode. If that configuration relied on write or administrative tools, add `securityMode` (and `allowDestructive` where needed) explicitly. Connect with a role whose PostgreSQL grants match the intended mode; see [PostgreSQL Role Templates](./docs/POSTGRES_ROLES.md).
+
+The 1.x line no longer receives security fixes. Upgrade to 2.0.0 or later.
 
 ## Quick Start
 
 ## Prerequisites
-- Node.js ≥18.0.0
+- Node.js ≥20.0.0
 - Access to a PostgreSQL server
 - (Optional) An MCP client like Cursor or Claude for AI integration
 
@@ -476,7 +483,7 @@ For use with MCP clients like Cursor or Claude Desktop:
 
 ## Prerequisites
 
-- Node.js ≥ 18.0.0 (for local development)
+- Node.js ≥ 20.0.0 (Node.js 22 LTS recommended for local development)
 - Docker (for containerized deployment)
 - PostgreSQL server access
 - Valid connection credentials

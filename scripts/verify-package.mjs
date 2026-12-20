@@ -110,6 +110,7 @@ const requiredFiles = [
   'package.json',
   'README.md',
   'SECURITY.md',
+  'CHANGELOG.md',
   'TOOL_SCHEMAS.md',
   'LICENSE',
   packageJson.main,
@@ -131,7 +132,7 @@ for (const requiredFile of new Set(requiredFiles)) {
   }
 }
 
-const allowedTopLevelFiles = new Set(['LICENSE', 'README.md', 'SECURITY.md', 'TOOL_SCHEMAS.md', 'package.json']);
+const allowedTopLevelFiles = new Set(['CHANGELOG.md', 'LICENSE', 'README.md', 'SECURITY.md', 'TOOL_SCHEMAS.md', 'package.json']);
 const allowedTopLevelDirectories = new Set(['build', 'docs', 'scripts']);
 
 for (const filePath of packedFiles) {

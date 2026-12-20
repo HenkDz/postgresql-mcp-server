@@ -9,7 +9,8 @@ import {
   DEFAULT_STATEMENT_TIMEOUT_MS,
   DOCUMENTED_CLI_OPTIONS,
   DOCUMENTED_ENVIRONMENT_VARIABLES,
-  DOCUMENTED_TOOLS_CONFIG_KEYS
+  DOCUMENTED_TOOLS_CONFIG_KEYS,
+  PACKAGE_VERSION
 } from '../build/index.js';
 
 const errors = [];
@@ -125,10 +126,36 @@ for (const expected of [
   'GRANT pg_monitor',
   'short-lived credential',
   'Avoid `SUPERUSER`',
-  '--security-mode unsafe --allow-destructive'
+  '--security-mode unsafe --allow-destructive',
+  'default_transaction_read_only = on',
+  'dblink',
+  'postgres_fdw',
+  'pg_signal_backend',
+  'SECURITY DEFINER',
+  'Do not rely on `enabledTools` or `--security-mode` alone'
 ]) {
   requireText('docs/POSTGRES_ROLES.md', postgresRoles, expected);
 }
+
+for (const expected of [
+  '## Read-Only Query Enforcement',
+  'in every security mode',
+  'extended query protocol',
+  '`BEGIN READ ONLY`',
+  'always rolled back',
+  '## Pooled Session Isolation',
+  '`DISCARD ALL`',
+  'transaction-local `statement_timeout`',
+  '## Known Limits',
+  '## Reporting a Vulnerability'
+]) {
+  requireText('SECURITY.md', security, expected);
+}
+
+const changelog = readFileSync('CHANGELOG.md', 'utf8');
+requireText('CHANGELOG.md', changelog, `## ${PACKAGE_VERSION}`);
+requireText('CHANGELOG.md', changelog, '### Breaking changes');
+requireText('README.md', readme, 'Breaking Changes in 2.0.0');
 
 if (errors.length > 0) {
   console.error('Security documentation verification failed:');

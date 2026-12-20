@@ -25,7 +25,7 @@ const WhereOperatorSchema = z.object({
 }).strict().refine((value) => Object.values(value).filter((item) => item !== undefined).length === 1, {
   message: 'Each where predicate must specify exactly one operator'
 });
-const WherePredicateSchema = z.record(z.union([SqlScalarSchema, WhereOperatorSchema]));
+const WherePredicateSchema = z.record(z.string(), z.union([SqlScalarSchema, WhereOperatorSchema]));
 
 interface IndexInfo {
   schemaname: string;
@@ -61,7 +61,7 @@ function toInternalError(prefix: string, error: unknown): McpError {
 }
 
 function formatValidationError(error: z.ZodError): string {
-  return error.errors.map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`).join(', ');
+  return error.issues.map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`).join(', ');
 }
 
 // --- Get Indexes Tool ---

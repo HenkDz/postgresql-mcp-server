@@ -33,12 +33,30 @@ type PoolConfigWithTimeouts = PoolConfig & {
   idle_in_transaction_session_timeout?: number;
 };
 
-// Extended query config with additional options
+// node-pg reads the per-query client-side timeout from `query_timeout`.
 interface ExtendedQueryConfig {
   text: string;
   values?: unknown[];
-  timeout?: number;
+  query_timeout?: number;
   rowMode?: string;
+}
+
+/**
+ * Statement used to return a pooled backend session to a clean state before it is reused.
+ * It drops session-level settings, advisory locks, temporary objects, prepared statements,
+ * cursors and LISTEN registrations left behind by a previous tool call.
+ */
+export const SESSION_RESET_SQL = 'DISCARD ALL';
+
+export interface TransactionOptions {
+  /** Run inside BEGIN READ ONLY and always end with ROLLBACK. */
+  readOnly?: boolean;
+  /** Server-side statement timeout applied with SET LOCAL semantics for this transaction only. */
+  statementTimeoutMs?: number;
+}
+
+function isClientReadTimeout(error: unknown): boolean {
+  return error instanceof Error && error.message === 'Query read timeout';
 }
 
 function parseBooleanEnv(name: string): boolean {
@@ -396,24 +414,54 @@ export class DatabaseConnection {
       throw new Error('Not connected to database');
     }
 
+    let client: PoolClientType | undefined;
+    let destroyError: Error | undefined;
     try {
       assertPositiveIntegerOption('query timeout', options.timeout);
-      const queryConfig = {
+      const queryConfig: ExtendedQueryConfig = {
         text,
         values
       };
-      
-      // Set query timeout if specified
-      if (options.timeout !== undefined || this.connectionOptions.queryTimeout) {
-        // We need to use a type assertion here because the pg types don't include timeout
-        // but the library actually supports it
-        (queryConfig as ExtendedQueryConfig).timeout = options.timeout ?? this.connectionOptions.queryTimeout;
+
+      const queryTimeout = options.timeout ?? this.connectionOptions.queryTimeout;
+      if (queryTimeout !== undefined) {
+        queryConfig.query_timeout = queryTimeout;
       }
-      
-      return await this.pool.query<T>(queryConfig);
+
+      client = await this.pool.connect();
+      return await client.query<T>(queryConfig);
     } catch (error) {
       this.lastError = error instanceof Error ? error : new Error(String(error));
+      if (isClientReadTimeout(error)) {
+        // The backend may still be running the statement; never hand this session to another caller.
+        destroyError = this.lastError;
+      }
       throw new Error(`Query failed: ${sanitizeErrorMessage(this.lastError)}`);
+    } finally {
+      if (client) {
+        await this.resetAndReleaseClient(client, destroyError);
+      }
+    }
+  }
+
+  /**
+   * Reset a checked-out client's session state and return it to the pool.
+   * If the reset fails (for example because the caller left a transaction open),
+   * the client is destroyed instead of being reused.
+   */
+  private async resetAndReleaseClient(client: PoolClientType, destroyError?: Error): Promise<void> {
+    if (destroyError) {
+      client.release(destroyError);
+      return;
+    }
+
+    try {
+      await client.query(SESSION_RESET_SQL);
+      client.release();
+    } catch (resetError) {
+      const error = resetError instanceof Error ? resetError : new Error(String(resetError));
+      console.error('Pooled session reset failed; discarding connection:', sanitizeErrorMessage(error));
+      client.release(error);
     }
   }
 
@@ -451,28 +499,40 @@ export class DatabaseConnection {
    */
   public async transaction<T>(
     callback: (client: PoolClientType) => Promise<T>,
-    options: { readOnly?: boolean } = {}
+    options: TransactionOptions = {}
   ): Promise<T> {
     if (!this.pool) {
       throw new Error('Not connected to database');
     }
 
+    assertPositiveIntegerOption('statement timeout', options.statementTimeoutMs);
+
     const client = await this.pool.connect();
+    let destroyError: Error | undefined;
     try {
       await client.query(options.readOnly ? 'BEGIN READ ONLY' : 'BEGIN');
+      if (options.statementTimeoutMs !== undefined) {
+        await client.query("SELECT set_config('statement_timeout', $1, true)", [String(options.statementTimeoutMs)]);
+      }
       const result = await callback(client);
-      await client.query('COMMIT');
+      // A read-only transaction has nothing to persist. Rolling back also reverts any
+      // session-level settings that were changed while it ran.
+      await client.query(options.readOnly ? 'ROLLBACK' : 'COMMIT');
       return result;
     } catch (error) {
       try {
         await client.query('ROLLBACK');
       } catch (rollbackError) {
+        destroyError = rollbackError instanceof Error ? rollbackError : new Error(String(rollbackError));
         console.error('Transaction rollback failed:', sanitizeErrorMessage(rollbackError));
       }
       this.lastError = error instanceof Error ? error : new Error(String(error));
+      if (!destroyError && isClientReadTimeout(error)) {
+        destroyError = this.lastError;
+      }
       throw new Error(`Transaction failed: ${sanitizeErrorMessage(this.lastError)}`);
     } finally {
-      client.release();
+      await this.resetAndReleaseClient(client, destroyError);
     }
   }
 

@@ -1,6 +1,9 @@
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import pkg, { type Pool as PoolType } from 'pg';
-import { PostgreSQLServer, allTools, type RuntimeConfig } from '../index';
+import pkg, { type Pool as PoolType, type QueryConfig } from 'pg';
+import { PostgreSQLServer, allTools, createRuntimeConfig, type RuntimeConfig } from '../index';
 import { DatabaseConnection } from '../utils/connection';
 
 const { Pool } = pkg;
@@ -173,5 +176,148 @@ describePostgres('PostgreSQL integration', () => {
     } finally {
       await server.close();
     }
+  });
+
+  describe('pg_execute_query read-only regression', () => {
+    let toolsConfigDir: string;
+    let legacyToolsConfigPath: string;
+
+    const snapshotItems = async (): Promise<unknown[]> => {
+      const result = await setupPool.query(`SELECT id, name, quantity FROM ${table('items')} ORDER BY id`);
+      return result.rows;
+    };
+
+    const seedItems = async (): Promise<void> => {
+      await setupPool.query(
+        `INSERT INTO ${table('items')} (name, quantity) VALUES ($1, $2), ($3, $4)`,
+        ['alpha', 1, 'beta', 2]
+      );
+    };
+
+    beforeAll(() => {
+      // A 1.x-style tools configuration: only a tool allow-list, no security mode.
+      toolsConfigDir = fs.mkdtempSync(path.join(os.tmpdir(), 'postgres-mcp-allowlist-'));
+      legacyToolsConfigPath = path.join(toolsConfigDir, 'tools.json');
+      fs.writeFileSync(legacyToolsConfigPath, JSON.stringify({ enabledTools: ['pg_execute_query'] }));
+    });
+
+    afterAll(() => {
+      fs.rmSync(toolsConfigDir, { recursive: true, force: true });
+    });
+
+    it('defaults an existing allow-list-only configuration to readonly mode', () => {
+      const config = createRuntimeConfig({
+        toolsConfig: legacyToolsConfigPath,
+        connectionString: getIntegrationConnectionString()
+      }, {});
+
+      expect(config.enabledTools).toEqual(['pg_execute_query']);
+      expect(config.securityPolicy).toEqual({ mode: 'readonly', allowDestructive: false });
+    });
+
+    it.each([
+      ['readonly', false],
+      ['write', false],
+      ['admin', true],
+      ['unsafe', true]
+    ] as const)(
+      'rejects data-modifying CTEs and leaves the fixture unchanged with the allow-list in %s mode',
+      async (mode, allowDestructive) => {
+        await seedItems();
+        const before = await snapshotItems();
+        const legacyConfig = createRuntimeConfig({
+          toolsConfig: legacyToolsConfigPath,
+          connectionString: getIntegrationConnectionString()
+        }, {});
+        const server = new PostgreSQLServer(allTools, {
+          ...legacyConfig,
+          securityPolicy: { mode, allowDestructive }
+        }, { registerSignalHandlers: false });
+
+        try {
+          expect(server.listTools().tools.map((tool) => tool.name)).toEqual(['pg_execute_query']);
+
+          const writableCtes = [
+            `WITH changed AS (UPDATE ${table('items')} SET quantity = quantity + 100 RETURNING id) SELECT id FROM changed`,
+            `WITH removed AS (DELETE FROM ${table('items')} RETURNING id) SELECT id FROM removed`,
+            `WITH added AS (INSERT INTO ${table('items')} (name, quantity) VALUES ('added', 1) RETURNING id) SELECT id FROM added`
+          ];
+
+          for (const query of writableCtes) {
+            for (const operation of ['select', 'count', 'exists'] as const) {
+              const result = await server.handleToolCall('pg_execute_query', { operation, query });
+              expect(result.isError, `${mode} ${operation}: ${query}`).toBe(true);
+            }
+          }
+
+          expect(await snapshotItems()).toEqual(before);
+        } finally {
+          await server.close();
+        }
+      }
+    );
+
+    it('enforces read-only transactions and single statements in PostgreSQL itself', async () => {
+      await seedItems();
+      const before = await snapshotItems();
+      const db = DatabaseConnection.getInstance();
+      await db.connect(getIntegrationConnectionString());
+
+      try {
+        // These calls deliberately skip the lexical validator to prove the database-level controls.
+        await expect(db.transaction(async (client) => {
+          await client.query({
+            text: `UPDATE ${table('items')} SET quantity = 0`,
+            queryMode: 'extended'
+          } as QueryConfig);
+        }, { readOnly: true })).rejects.toThrow('read-only transaction');
+
+        await expect(db.transaction(async (client) => {
+          await client.query({
+            text: `SELECT 1; UPDATE ${table('items')} SET quantity = 0`,
+            queryMode: 'extended'
+          } as QueryConfig);
+        }, { readOnly: true })).rejects.toThrow('multiple commands');
+      } finally {
+        await db.disconnect();
+      }
+
+      expect(await snapshotItems()).toEqual(before);
+    });
+
+    it('does not carry session state from one pooled call into the next', async () => {
+      const db = DatabaseConnection.getInstance();
+      // A single pooled connection guarantees the second call reuses the first call's backend.
+      await db.connect(getIntegrationConnectionString(), { maxConnections: 1 });
+
+      try {
+        const [{ backend_pid: firstPid }] = await db.query<{ backend_pid: number }>('SELECT pg_backend_pid() AS backend_pid');
+
+        await db.transaction(async (client) => {
+          await client.query("SELECT set_config('application_name', 'mcp-leak-check', false)");
+        }, { readOnly: true });
+        await db.query("SELECT set_config('search_path', 'mcp_leak_check', false)");
+        await db.query('SELECT pg_advisory_lock(424242)');
+
+        const [state] = await db.query<{ backend_pid: number; application_name: string; search_path: string; statement_timeout: string }>(
+          `SELECT pg_backend_pid() AS backend_pid,
+                  current_setting('application_name') AS application_name,
+                  current_setting('search_path') AS search_path,
+                  current_setting('statement_timeout') AS statement_timeout`
+        );
+        const advisoryLocks = await setupPool.query<{ count: string }>(
+          "SELECT COUNT(*) AS count FROM pg_locks WHERE locktype = 'advisory' AND objid = 424242"
+        );
+
+        expect(state.backend_pid).toBe(firstPid);
+        expect(state.application_name).not.toBe('mcp-leak-check');
+        expect(state.search_path).not.toContain('mcp_leak_check');
+        // Connection-level limits supplied at startup survive the session reset.
+        expect(state.statement_timeout).toBe('1min');
+        expect(advisoryLocks.rows[0]?.count).toBe('0');
+      } finally {
+        await db.disconnect();
+      }
+    });
   });
 });

@@ -1,5 +1,6 @@
 const SIMPLE_IDENTIFIER_PATTERN = /^[A-Za-z_][A-Za-z0-9_]*$/;
 const DOLLAR_QUOTE_PATTERN = /^\$[A-Za-z_][A-Za-z0-9_]*\$/;
+const IDENTIFIER_CONTINUATION_PATTERN = /[A-Za-z0-9_$\u0080-\uffff]/;
 const READ_ONLY_START_PATTERN = /^(select|with|values|table)\b/i;
 const DATA_CHANGING_SQL_PATTERN = /\b(insert|update|delete|merge|call|create|alter|drop|truncate|grant|revoke|vacuum|copy)\b/i;
 
@@ -149,7 +150,9 @@ export function redactSqlText(sql: string, maxLength = 500): string {
       continue;
     }
 
-    if (character === '$') {
+    // PostgreSQL treats `$` directly after an identifier character as part of that identifier,
+    // so it can only open a dollar-quoted string when it does not continue an identifier.
+    if (character === '$' && !IDENTIFIER_CONTINUATION_PATTERN.test(sql[index - 1] ?? '')) {
       const dollarQuote = sql.slice(index).match(DOLLAR_QUOTE_PATTERN);
       const delimiter = dollarQuote?.[0] || (next === '$' ? '$$' : undefined);
       if (delimiter) {
@@ -227,7 +230,9 @@ function maskSqlForKeywordScan(sql: string): string {
       continue;
     }
 
-    if (character === '$') {
+    // PostgreSQL treats `$` directly after an identifier character as part of that identifier,
+    // so it can only open a dollar-quoted string when it does not continue an identifier.
+    if (character === '$' && !IDENTIFIER_CONTINUATION_PATTERN.test(sql[index - 1] ?? '')) {
       const dollarQuote = sql.slice(index).match(DOLLAR_QUOTE_PATTERN);
       const delimiter = dollarQuote?.[0] || (next === '$' ? '$$' : undefined);
       if (delimiter) {
@@ -245,6 +250,13 @@ function maskSqlForKeywordScan(sql: string): string {
 
   return masked;
 }
+
+/**
+ * node-pg query option that forces the extended query protocol. PostgreSQL rejects more than
+ * one statement in an extended-protocol query, so read-only paths cannot be turned into a
+ * statement batch even if lexical validation is ever bypassed.
+ */
+export const SINGLE_STATEMENT_QUERY_MODE = 'extended' as const;
 
 export function hasSqlStatementSeparator(sql: string): boolean {
   const normalizedQuery = sql.trim();

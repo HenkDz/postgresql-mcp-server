@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { DatabaseConnection, maskConnectionString, sanitizeErrorMessage } from './connection';
+import { DatabaseConnection, SESSION_RESET_SQL, maskConnectionString, sanitizeErrorMessage } from './connection';
 
 function resetSingleton(): void {
   (DatabaseConnection as unknown as { instance?: DatabaseConnection }).instance = undefined;
@@ -12,10 +12,11 @@ describe('DatabaseConnection lifecycle', () => {
     vi.restoreAllMocks();
   });
 
-  it('executes regular queries through the pool without a held client', async () => {
+  it('executes regular queries on a pooled client, resets its session, and releases it', async () => {
     const db = DatabaseConnection.getInstance();
-    const poolQuery = vi.fn().mockResolvedValue({ rows: [{ id: 1 }], rowCount: 1 });
-    const pool = { query: poolQuery };
+    const release = vi.fn();
+    const clientQuery = vi.fn().mockResolvedValue({ rows: [{ id: 1 }], rowCount: 1 });
+    const pool = { connect: vi.fn().mockResolvedValue({ query: clientQuery, release }) };
 
     (db as unknown as { pool: typeof pool; connectionString: string }).pool = pool;
     (db as unknown as { connectionString: string }).connectionString = 'postgresql://test';
@@ -23,19 +24,23 @@ describe('DatabaseConnection lifecycle', () => {
     const rows = await db.query('SELECT $1::int AS id', [1], { timeout: 500 });
 
     expect(rows).toEqual([{ id: 1 }]);
-    expect(poolQuery).toHaveBeenCalledWith({
+    expect(clientQuery).toHaveBeenNthCalledWith(1, {
       text: 'SELECT $1::int AS id',
       values: [1],
-      timeout: 500
+      query_timeout: 500
     });
+    expect(clientQuery).toHaveBeenNthCalledWith(2, SESSION_RESET_SQL);
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledWith();
     expect(db.getClient()).toBeNull();
     expect(db.isConnected()).toBe(true);
   });
 
   it('can return full query metadata including rowCount', async () => {
     const db = DatabaseConnection.getInstance();
-    const poolQuery = vi.fn().mockResolvedValue({ rows: [], rowCount: 7 });
-    const pool = { query: poolQuery };
+    const release = vi.fn();
+    const clientQuery = vi.fn().mockResolvedValue({ rows: [], rowCount: 7 });
+    const pool = { connect: vi.fn().mockResolvedValue({ query: clientQuery, release }) };
 
     (db as unknown as { pool: typeof pool; connectionString: string }).pool = pool;
     (db as unknown as { connectionString: string }).connectionString = 'postgresql://test';
@@ -44,23 +49,58 @@ describe('DatabaseConnection lifecycle', () => {
 
     expect(result.rowCount).toBe(7);
     expect(result.rows).toEqual([]);
-    expect(poolQuery).toHaveBeenCalledWith({
+    expect(clientQuery).toHaveBeenNthCalledWith(1, {
       text: 'UPDATE users SET active = $1',
       values: [true]
     });
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('destroys a pooled client instead of reusing it when the session reset fails', async () => {
+    const db = DatabaseConnection.getInstance();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const release = vi.fn();
+    const resetError = new Error('current transaction is aborted');
+    const clientQuery = vi.fn()
+      .mockResolvedValueOnce({ rows: [{ ok: true }], rowCount: 1 })
+      .mockRejectedValueOnce(resetError);
+    const pool = { connect: vi.fn().mockResolvedValue({ query: clientQuery, release }) };
+
+    (db as unknown as { pool: typeof pool; connectionString: string }).pool = pool;
+    (db as unknown as { connectionString: string }).connectionString = 'postgresql://test';
+
+    await expect(db.query('SELECT true AS ok')).resolves.toEqual([{ ok: true }]);
+
+    expect(clientQuery).toHaveBeenNthCalledWith(2, SESSION_RESET_SQL);
+    expect(release).toHaveBeenCalledWith(resetError);
+  });
+
+  it('destroys a pooled client after a client-side query timeout', async () => {
+    const db = DatabaseConnection.getInstance();
+    const release = vi.fn();
+    const clientQuery = vi.fn().mockRejectedValueOnce(new Error('Query read timeout'));
+    const pool = { connect: vi.fn().mockResolvedValue({ query: clientQuery, release }) };
+
+    (db as unknown as { pool: typeof pool; connectionString: string }).pool = pool;
+    (db as unknown as { connectionString: string }).connectionString = 'postgresql://test';
+
+    await expect(db.query('SELECT pg_sleep(10)', [], { timeout: 10 })).rejects.toThrow('Query failed: Query read timeout');
+
+    expect(clientQuery).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledWith(expect.objectContaining({ message: 'Query read timeout' }));
   });
 
   it('rejects invalid per-query timeout options before sending queries to the pool', async () => {
     const db = DatabaseConnection.getInstance();
-    const poolQuery = vi.fn().mockResolvedValue({ rows: [], rowCount: 0 });
-    const pool = { query: poolQuery };
+    const poolConnect = vi.fn();
+    const pool = { connect: poolConnect };
 
     (db as unknown as { pool: typeof pool; connectionString: string }).pool = pool;
     (db as unknown as { connectionString: string }).connectionString = 'postgresql://test';
 
     await expect(db.query('SELECT 1', [], { timeout: 0 })).rejects.toThrow('query timeout must be a positive integer');
     await expect(db.queryResult('SELECT 1', [], { timeout: 1.5 })).rejects.toThrow('query timeout must be a positive integer');
-    expect(poolQuery).not.toHaveBeenCalled();
+    expect(poolConnect).not.toHaveBeenCalled();
   });
 
   it('checks out and releases a transaction client on commit', async () => {
@@ -83,8 +123,47 @@ describe('DatabaseConnection lifecycle', () => {
     expect(result).toBe('ok');
     expect(client.query).toHaveBeenNthCalledWith(1, 'BEGIN READ ONLY');
     expect(client.query).toHaveBeenNthCalledWith(2, 'SELECT 1');
-    expect(client.query).toHaveBeenNthCalledWith(3, 'COMMIT');
+    // Read-only transactions always roll back so session-level changes made inside them are reverted.
+    expect(client.query).toHaveBeenNthCalledWith(3, 'ROLLBACK');
+    expect(client.query).toHaveBeenNthCalledWith(4, SESSION_RESET_SQL);
+    expect(client.query).not.toHaveBeenCalledWith('COMMIT');
     expect(release).toHaveBeenCalledTimes(1);
+    expect(release).toHaveBeenCalledWith();
+  });
+
+  it('commits writable transactions, applies a local statement timeout, and resets the session', async () => {
+    const db = DatabaseConnection.getInstance();
+    const release = vi.fn();
+    const client = {
+      query: vi.fn().mockResolvedValue({ rows: [] }),
+      release
+    };
+    const pool = { connect: vi.fn().mockResolvedValue(client) };
+
+    (db as unknown as { pool: typeof pool; connectionString: string }).pool = pool;
+    (db as unknown as { connectionString: string }).connectionString = 'postgresql://test';
+
+    await db.transaction(async (transactionClient) => {
+      await transactionClient.query('SELECT 1');
+    }, { statementTimeoutMs: 1500 });
+
+    expect(client.query).toHaveBeenNthCalledWith(1, 'BEGIN');
+    expect(client.query).toHaveBeenNthCalledWith(2, "SELECT set_config('statement_timeout', $1, true)", ['1500']);
+    expect(client.query).toHaveBeenNthCalledWith(3, 'SELECT 1');
+    expect(client.query).toHaveBeenNthCalledWith(4, 'COMMIT');
+    expect(client.query).toHaveBeenNthCalledWith(5, SESSION_RESET_SQL);
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects invalid transaction statement timeouts before checking out a client', async () => {
+    const db = DatabaseConnection.getInstance();
+    const pool = { connect: vi.fn() };
+
+    (db as unknown as { pool: typeof pool; connectionString: string }).pool = pool;
+    (db as unknown as { connectionString: string }).connectionString = 'postgresql://test';
+
+    await expect(db.transaction(async () => undefined, { statementTimeoutMs: 0 })).rejects.toThrow('statement timeout must be a positive integer');
+    expect(pool.connect).not.toHaveBeenCalled();
   });
 
   it('rolls back and releases a transaction client on failure', async () => {
@@ -110,11 +189,12 @@ describe('DatabaseConnection lifecycle', () => {
 
   it('sanitizes secrets in query errors before propagating', async () => {
     const db = DatabaseConnection.getInstance();
-    const pool = {
-      query: vi.fn().mockRejectedValue(
-        new Error("connection postgresql://app:s3cr3t@localhost/main failed while running SELECT * FROM users WHERE token = 'secret-token'")
-      )
-    };
+    const clientQuery = vi.fn((config: unknown) => (
+      config === SESSION_RESET_SQL
+        ? Promise.resolve({ rows: [] })
+        : Promise.reject(new Error("connection postgresql://app:s3cr3t@localhost/main failed while running SELECT * FROM users WHERE token = 'secret-token'"))
+    ));
+    const pool = { connect: vi.fn().mockResolvedValue({ query: clientQuery, release: vi.fn() }) };
 
     (db as unknown as { pool: typeof pool; connectionString: string }).pool = pool;
     (db as unknown as { connectionString: string }).connectionString = 'postgresql://test';
@@ -266,7 +346,7 @@ describe('DatabaseConnection lifecycle', () => {
       on: vi.fn(),
       end: vi.fn().mockResolvedValue(undefined)
     };
-    const Pool = vi.fn(() => pool);
+    const Pool = vi.fn(function () { return pool; });
 
     vi.resetModules();
     vi.doMock('pg', () => ({ default: { Pool } }));
@@ -361,7 +441,7 @@ describe('DatabaseConnection lifecycle', () => {
       on: vi.fn(),
       end: vi.fn().mockResolvedValue(undefined)
     };
-    const Pool = vi.fn(() => pool);
+    const Pool = vi.fn(function () { return pool; });
 
     vi.resetModules();
     vi.doMock('pg', () => ({ default: { Pool } }));
@@ -536,7 +616,7 @@ describe('DatabaseConnection lifecycle', () => {
       on: vi.fn(),
       end: vi.fn().mockResolvedValue(undefined)
     };
-    const Pool = vi.fn(() => pool);
+    const Pool = vi.fn(function () { return pool; });
 
     vi.resetModules();
     vi.doMock('pg', () => ({ default: { Pool } }));
@@ -600,8 +680,8 @@ describe('DatabaseConnection lifecycle', () => {
       end: vi.fn().mockResolvedValue(undefined)
     };
     const Pool = vi.fn()
-      .mockReturnValueOnce(firstPool)
-      .mockReturnValueOnce(secondPool);
+      .mockImplementationOnce(function () { return firstPool; })
+      .mockImplementationOnce(function () { return secondPool; });
 
     vi.resetModules();
     vi.doMock('pg', () => ({ default: { Pool } }));
@@ -655,7 +735,7 @@ describe('DatabaseConnection lifecycle', () => {
       on: vi.fn(),
       end: vi.fn().mockResolvedValue(undefined)
     };
-    const Pool = vi.fn(() => pool);
+    const Pool = vi.fn(function () { return pool; });
 
     vi.resetModules();
     vi.doMock('pg', () => ({ default: { Pool } }));
@@ -696,7 +776,7 @@ describe('DatabaseConnection lifecycle', () => {
       on: vi.fn(),
       end: vi.fn().mockResolvedValue(undefined)
     };
-    const Pool = vi.fn(() => pool);
+    const Pool = vi.fn(function () { return pool; });
 
     vi.resetModules();
     vi.doMock('pg', () => ({ default: { Pool } }));
@@ -736,7 +816,7 @@ describe('DatabaseConnection lifecycle', () => {
       on: vi.fn(),
       end: vi.fn().mockResolvedValue(undefined)
     };
-    const Pool = vi.fn(() => pool);
+    const Pool = vi.fn(function () { return pool; });
 
     vi.resetModules();
     vi.doMock('pg', () => ({ default: { Pool } }));
@@ -784,8 +864,8 @@ describe('DatabaseConnection lifecycle', () => {
       end: vi.fn().mockResolvedValue(undefined)
     };
     const Pool = vi.fn()
-      .mockReturnValueOnce(failedPool)
-      .mockReturnValueOnce(healthyPool);
+      .mockImplementationOnce(function () { return failedPool; })
+      .mockImplementationOnce(function () { return healthyPool; });
 
     vi.resetModules();
     vi.doMock('pg', () => ({ default: { Pool } }));
@@ -834,7 +914,7 @@ describe('DatabaseConnection lifecycle', () => {
       on: vi.fn(),
       end: vi.fn().mockResolvedValue(undefined)
     };
-    const Pool = vi.fn(() => pool);
+    const Pool = vi.fn(function () { return pool; });
 
     vi.resetModules();
     vi.doMock('pg', () => ({ default: { Pool } }));
@@ -878,7 +958,7 @@ describe('DatabaseConnection lifecycle', () => {
       on: vi.fn(),
       end: vi.fn().mockResolvedValue(undefined)
     };
-    const Pool = vi.fn(() => pool);
+    const Pool = vi.fn(function () { return pool; });
 
     vi.resetModules();
     vi.doMock('pg', () => ({ default: { Pool } }));

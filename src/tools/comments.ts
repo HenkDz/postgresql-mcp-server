@@ -44,7 +44,7 @@ const ManageCommentsInputSchema = z.object({
 type ManageCommentsInput = z.infer<typeof ManageCommentsInputSchema>;
 
 function formatValidationError(error: z.ZodError): string {
-  return error.errors.map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`).join(', ');
+  return error.issues.map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`).join(', ');
 }
 
 function quoteSchemaObject(schema: string, objectName: string): string {

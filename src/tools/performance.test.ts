@@ -27,7 +27,10 @@ describe('legacy direct performance tools', () => {
 
     expect(result.isError).toBeUndefined();
     expect(mockDb.transaction).toHaveBeenCalledWith(expect.any(Function), { readOnly: true });
-    expect(query).toHaveBeenCalledWith('EXPLAIN (COSTS false, FORMAT JSON) SELECT * FROM users');
+    expect(query).toHaveBeenCalledWith({
+      text: 'EXPLAIN (COSTS false, FORMAT JSON) SELECT * FROM users',
+      queryMode: 'extended'
+    });
   });
 
   it('redacts echoed EXPLAIN SQL in legacy successful responses', async () => {

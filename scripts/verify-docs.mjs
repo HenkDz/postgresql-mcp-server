@@ -12,9 +12,9 @@ import {
   DOCUMENTED_TOOLS_CONFIG_KEYS,
   PACKAGE_VERSION,
   allTools,
-  createCliProgram
+  createCliProgram,
+  toToolInputJsonSchema
 } from '../build/index.js';
-import { zodToJsonSchema } from 'zod-to-json-schema';
 
 const toolSchemas = fs.readFileSync('TOOL_SCHEMAS.md', 'utf8');
 const readme = fs.readFileSync('README.md', 'utf8');
@@ -98,7 +98,7 @@ for (const toolName of documentedTools) {
 }
 
 for (const tool of allTools) {
-  const schema = zodToJsonSchema(tool.inputSchema);
+  const schema = toToolInputJsonSchema(tool.inputSchema);
   if (schema.type !== 'object') {
     errors.push(`${tool.name} input schema must convert to a root JSON object.`);
   }

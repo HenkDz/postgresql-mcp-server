@@ -13,7 +13,7 @@ npm run test:run
 The deterministic test command is:
 
 ```bash
-npx vitest run --pool=threads --maxWorkers=1 --minWorkers=1
+npx vitest run --pool=threads --maxWorkers=1
 ```
 
 Use the same command before publishing or making security-sensitive changes.

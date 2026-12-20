@@ -108,7 +108,7 @@ export const getEnumsTool: PostgresTool = {
   async execute(params: unknown, getConnectionString: GetConnectionStringFn): Promise<ToolOutput> {
     const validationResult = GetEnumsInputSchema.safeParse(params);
     if (!validationResult.success) {
-      const errorDetails = validationResult.error.errors.map(e => `${e.path.join('.')}: ${e.message}`).join(', ');
+      const errorDetails = validationResult.error.issues.map(e => `${e.path.join('.')}: ${e.message}`).join(', ');
       return {
         content: [{ type: 'text', text: `Invalid input for getEnums: ${errorDetails}` }],
         isError: true,
@@ -139,7 +139,7 @@ export const createEnumTool: PostgresTool = {
   async execute(params: unknown, getConnectionString: GetConnectionStringFn): Promise<ToolOutput> {
     const validationResult = CreateEnumInputSchema.safeParse(params);
     if (!validationResult.success) {
-      const errorDetails = validationResult.error.errors.map(e => `${e.path.join('.')}: ${e.message}`).join(', ');
+      const errorDetails = validationResult.error.issues.map(e => `${e.path.join('.')}: ${e.message}`).join(', ');
       return {
         content: [{ type: 'text', text: `Invalid input for createEnum: ${errorDetails}` }],
         isError: true,
