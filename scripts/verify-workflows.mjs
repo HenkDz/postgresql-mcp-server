@@ -50,7 +50,7 @@ for (const [path, text] of workflows) {
   forbidText(path, text, 'pull_request_target');
   requireText(path, text, 'uses: actions/checkout@v4');
   requireText(path, text, 'uses: actions/setup-node@v4');
-  requireText(path, text, "node-version: '18'");
+  requireText(path, text, "node-version: '22'");
   requireText(path, text, 'run: npm ci');
   requireText(path, text, 'run: npm run lint');
   requireText(path, text, 'run: npm run prepublishOnly');

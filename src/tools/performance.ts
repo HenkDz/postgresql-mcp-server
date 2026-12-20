@@ -2,7 +2,8 @@ import { DatabaseConnection, sanitizeErrorMessage } from '../utils/connection.js
 import { z } from 'zod';
 import type { PostgresTool, GetConnectionStringFn, ToolOutput } from '../types/tool.js';
 import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
-import { getReadOnlySqlValidationError, redactSqlText } from '../utils/sql.js';
+import { getReadOnlySqlValidationError, redactSqlText, SINGLE_STATEMENT_QUERY_MODE } from '../utils/sql.js';
+import type { QueryConfig } from 'pg';
 
 interface ExplainResult {
   query: string;
@@ -73,7 +74,7 @@ function parseQueryId(queryId: string): number {
 }
 
 function formatValidationError(error: z.ZodError): string {
-  return error.errors.map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`).join(', ');
+  return error.issues.map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`).join(', ');
 }
 
 // --- EXPLAIN Query Tool ---
@@ -111,7 +112,7 @@ async function executeExplainQuery(
     const explainQuery = `EXPLAIN (${options.join(', ')}) ${query}`;
 
     const result = await db.transaction(async (client) => {
-      const queryResult = await client.query(explainQuery);
+      const queryResult = await client.query({ text: explainQuery, queryMode: SINGLE_STATEMENT_QUERY_MODE } as QueryConfig);
       return queryResult.rows;
     }, { readOnly: true });
     

@@ -145,7 +145,7 @@ describe('manageSchemaTools', () => {
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Invalid input');
-    expect(result.content[0].text).toContain('Invalid enum value');
+    expect(result.content[0].text).toContain('Invalid option: expected one of');
     expect(mockGetConnectionString).not.toHaveBeenCalled();
   });
 

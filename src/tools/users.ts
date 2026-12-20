@@ -54,7 +54,7 @@ const ValidUntilSchema = z.string()
   .describe('Password expiration date (YYYY-MM-DD)');
 
 function formatValidationError(error: z.ZodError): string {
-  return error.errors.map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`).join(', ');
+  return error.issues.map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`).join(', ');
 }
 
 // --- Create User Tool ---

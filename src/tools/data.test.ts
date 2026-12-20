@@ -225,6 +225,25 @@ describe('executeQueryTool', () => {
     mockGetConnectionString.mockClear();
   });
 
+  it.each([
+    ['count', 'SELECT COUNT(*) as total FROM (SELECT id FROM users) as subquery', { total: 1 }],
+    ['exists', 'SELECT EXISTS (SELECT id FROM users) as exists', { exists: true }]
+  ] as const)('runs %s queries as a single extended-protocol statement in a read-only transaction', async (operation, expectedText, row) => {
+    const query = vi.fn().mockResolvedValue({ rows: [row] });
+    const mockDb = {
+      connect: vi.fn().mockResolvedValue(undefined),
+      transaction: vi.fn(async (callback: (client: { query: typeof query }) => Promise<unknown>) => callback({ query })),
+      disconnect: vi.fn().mockResolvedValue(undefined)
+    };
+    vi.spyOn(DatabaseConnection, 'getInstance').mockReturnValue(mockDb as unknown as DatabaseConnection);
+
+    const result = await executeQueryTool.execute({ operation, query: 'SELECT id FROM users' }, mockGetConnectionString);
+
+    expect(result.isError).toBeUndefined();
+    expect(mockDb.transaction).toHaveBeenCalledWith(expect.any(Function), { readOnly: true });
+    expect(query).toHaveBeenCalledWith({ text: expectedText, values: [], queryMode: 'extended' });
+  });
+
   it('runs SELECT queries in a read-only transaction', async () => {
     const query = vi.fn().mockResolvedValue({ rows: [{ id: 1 }] });
     const mockDb = {
@@ -236,6 +255,8 @@ describe('executeQueryTool', () => {
     };
     vi.spyOn(DatabaseConnection, 'getInstance').mockReturnValue(mockDb as unknown as DatabaseConnection);
 
+    (mockDb as Record<string, unknown>).capQueryTimeout = vi.fn((requested: number) => Math.min(requested, 800));
+
     const result = await executeQueryTool.execute({
       operation: 'select',
       query: 'SELECT * FROM users WHERE id = $1',
@@ -244,11 +265,12 @@ describe('executeQueryTool', () => {
     }, mockGetConnectionString);
 
     expect(result.isError).toBeUndefined();
-    expect(mockDb.transaction).toHaveBeenCalledWith(expect.any(Function), { readOnly: true });
+    expect(mockDb.transaction).toHaveBeenCalledWith(expect.any(Function), { readOnly: true, statementTimeoutMs: 1000 });
     expect(query).toHaveBeenCalledWith({
       text: 'SELECT * FROM (SELECT * FROM users WHERE id = $1) AS mcp_query LIMIT $2',
       values: [1, 100],
-      timeout: 1000
+      query_timeout: 800,
+      queryMode: 'extended'
     });
   });
 
@@ -273,7 +295,8 @@ describe('executeQueryTool', () => {
     expect(result.isError).toBeUndefined();
     expect(query).toHaveBeenCalledWith({
       text: 'SELECT * FROM (SELECT * FROM users WHERE active = $1) AS mcp_query LIMIT $2',
-      values: [true, 25]
+      values: [true, 25],
+      queryMode: 'extended'
     });
   });
 
@@ -405,6 +428,8 @@ describe('executeSqlTool', () => {
     };
     vi.spyOn(DatabaseConnection, 'getInstance').mockReturnValue(mockDb as unknown as DatabaseConnection);
 
+    (mockDb as Record<string, unknown>).capQueryTimeout = vi.fn((requested: number) => requested);
+
     const result = await executeSqlTool.execute({
       sql: 'SELECT * FROM users WHERE id = $1',
       parameters: [1],
@@ -416,8 +441,9 @@ describe('executeSqlTool', () => {
     expect(query).toHaveBeenCalledWith({
       text: 'SELECT * FROM users WHERE id = $1',
       values: [1],
-      timeout: 2000
+      query_timeout: 2000
     });
+    expect(mockDb.transaction).toHaveBeenCalledWith(expect.any(Function), { statementTimeoutMs: 2000 });
   });
 
   it('rejects multi-statement arbitrary SQL unless it is transactional', async () => {

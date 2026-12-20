@@ -23,6 +23,29 @@ Mode escalation is explicit:
 
 Destructive calls, including drops, resets, arbitrary SQL, trusted raw SQL fragments, elevated role attributes, broad grants, and delegable grants require `allowDestructive=true` in addition to an allowing mode.
 
+## Read-Only Query Enforcement
+
+`pg_execute_query` and the EXPLAIN tools (without `analyze`) are read tools in every security mode, including `write`, `admin`, and `unsafe`, and with any `enabledTools` allow-list. Their read-only guarantee does not depend on the configured mode or on the connected role having only read privileges. Each call is enforced in layers:
+
+1. Input validation accepts a single `SELECT`, `WITH`, `VALUES`, or `TABLE` statement and rejects data-changing keywords outside literals, comments, and quoted identifiers.
+2. The statement is wrapped in a subquery and sent with the PostgreSQL extended query protocol, so PostgreSQL itself refuses more than one statement per call.
+3. The statement runs inside `BEGIN READ ONLY`, and the transaction is always rolled back, so PostgreSQL refuses writes to tables even if earlier layers were bypassed.
+
+Lexical validation is a usability guard, not the security boundary. The PostgreSQL read-only transaction and least-privilege role grants are the authoritative controls.
+
+## Pooled Session Isolation
+
+Connections are pooled and reused across tool calls. Every checked-out connection is reset with `DISCARD ALL` before it returns to the pool, which drops session-level settings, advisory locks, temporary objects, prepared statements, and `LISTEN` registrations left by a previous call. If the reset fails, the connection is destroyed instead of being reused. Connections that hit a client-side query timeout are also destroyed. Startup limits such as the statement and lock timeouts are applied as connection parameters and survive the reset.
+
+Per-call `timeout` values on `pg_execute_query` and `pg_execute_sql` are enforced both on the client and on the server, through a transaction-local `statement_timeout`. A per-call value can only shorten the configured query and statement timeouts, never extend them.
+
+## Known Limits
+
+- A read-only transaction blocks writes in the current session only. Extensions that open their own connections, such as `dblink` or `postgres_fdw`, and functions that act outside the transaction (for example signalling other backends) are governed by PostgreSQL privileges, not by this server. Do not install or grant them to MCP roles.
+- Functions that the connected role can execute run with that role's privileges. `SECURITY DEFINER` functions run with their owner's privileges. Review `EXECUTE` grants for the MCP role.
+- Keyword validation can reject legitimate queries that use reserved words as bare identifiers. Quote such identifiers.
+- Query results are returned to the MCP client as-is. Use column privileges, views, or row-level security to limit what the role can read.
+
 ## Sandboxing
 
 The server has three main sandbox boundaries:
@@ -118,3 +141,9 @@ POSTGRES_CONNECTION_STRING="postgresql://admin:pass@db.internal:5432/app" \
 - Ship stderr logs to monitoring and alert on `[MCP Audit]` denials, or configure `POSTGRES_MCP_AUDIT_FILE` for JSONL audit persistence.
 - Leave `POSTGRES_MCP_DEBUG_SQL` disabled outside trusted local debugging.
 - Run `npm run prepublishOnly` before publishing or deploying changed code.
+
+## Reporting a Vulnerability
+
+Please report suspected vulnerabilities privately and do not open public issues for security reports. Use GitHub private vulnerability reporting when it is enabled for this repository; otherwise contact the maintainer through GitHub and wait for a private channel before sharing details.
+
+Only the latest 2.x release receives security fixes. The 1.x line is no longer supported; upgrade to 2.0.0 or later.

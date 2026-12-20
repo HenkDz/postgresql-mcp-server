@@ -167,7 +167,7 @@ describe('migration tools', () => {
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Invalid input');
-    expect(result.content[0].text).toContain('Number must be less than or equal to 100000');
+    expect(result.content[0].text).toContain('Too big: expected number to be <=100000');
     expect(mockGetConnectionString).not.toHaveBeenCalled();
   });
 
@@ -522,7 +522,7 @@ describe('migration tools', () => {
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Invalid input');
-    expect(result.content[0].text).toContain('Number must be less than or equal to 100000');
+    expect(result.content[0].text).toContain('Too big: expected number to be <=100000');
     expect(mockGetConnectionString).not.toHaveBeenCalled();
   });
 

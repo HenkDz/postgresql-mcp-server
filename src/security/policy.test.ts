@@ -8,7 +8,7 @@ import {
   type SecurityPolicy
 } from './policy';
 import { allTools } from '../index';
-import { zodToJsonSchema } from 'zod-to-json-schema';
+import { toToolInputJsonSchema } from '../utils/json-schema';
 
 const readonlyPolicy: SecurityPolicy = { mode: 'readonly', allowDestructive: false };
 const writePolicy: SecurityPolicy = { mode: 'write', allowDestructive: false };
@@ -95,7 +95,7 @@ function runtimeOperationEnums(): Record<string, string[]> {
   const operationEnums: Record<string, string[]> = {};
 
   for (const tool of allTools) {
-    const schema = zodToJsonSchema(tool.inputSchema) as {
+    const schema = toToolInputJsonSchema(tool.inputSchema) as {
       properties?: {
         operation?: {
           enum?: unknown[];

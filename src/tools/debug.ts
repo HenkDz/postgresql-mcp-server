@@ -45,7 +45,7 @@ const LOCK_DIAGNOSTIC_LIMIT = 50;
 const REPLICATION_DIAGNOSTIC_LIMIT = 50;
 
 function formatValidationError(error: z.ZodError): string {
-  return error.errors.map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`).join(', ');
+  return error.issues.map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`).join(', ');
 }
 
 const DebugDatabaseInputSchema = z.object({

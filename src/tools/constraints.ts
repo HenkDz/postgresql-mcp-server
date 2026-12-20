@@ -25,7 +25,7 @@ function toInternalError(prefix: string, error: unknown): McpError {
 }
 
 function formatValidationError(error: z.ZodError): string {
-  return error.errors.map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`).join(', ');
+  return error.issues.map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`).join(', ');
 }
 
 // --- Get Constraints Tool ---

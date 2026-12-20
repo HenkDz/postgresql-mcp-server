@@ -139,6 +139,13 @@ describe('SQL safety helpers', () => {
     expect(hasSqlStatementSeparator("SELECT '; safe literal'; SELECT 2")).toBe(true);
   });
 
+  it('treats a dollar sign that continues an identifier as part of the identifier, like PostgreSQL', () => {
+    expect(hasSqlStatementSeparator('SELECT 1 AS a$$; SELECT 2 AS b$$')).toBe(true);
+    expect(getReadOnlySqlValidationError('SELECT 1 AS a$$; SELECT 2 AS b$$')).toContain('without semicolons');
+    expect(getReadOnlySqlValidationError('SELECT price$ FROM items')).toBeUndefined();
+    expect(getReadOnlySqlValidationError('SELECT $$; inside a real dollar quote$$ AS body')).toBeUndefined();
+  });
+
   it('still rejects semicolon statement separators outside masked SQL regions', () => {
     expect(getReadOnlySqlValidationError(
       "SELECT '; safe literal'; SELECT 2"

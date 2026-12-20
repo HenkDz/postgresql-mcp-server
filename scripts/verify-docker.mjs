@@ -46,8 +46,8 @@ for (const [path, text] of [
   requireNoTrailingWhitespace(path, text);
 }
 
-requireText(dockerfilePath, dockerfile, 'FROM node:20-alpine AS build');
-requireText(dockerfilePath, dockerfile, 'FROM node:20-alpine AS runtime');
+requireText(dockerfilePath, dockerfile, 'FROM node:22-alpine AS build');
+requireText(dockerfilePath, dockerfile, 'FROM node:22-alpine AS runtime');
 requireText(dockerfilePath, dockerfile, 'RUN npm ci --ignore-scripts');
 requireText(dockerfilePath, dockerfile, 'COPY src ./src');
 requireText(dockerfilePath, dockerfile, 'RUN npm run build');

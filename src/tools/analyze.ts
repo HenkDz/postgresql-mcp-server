@@ -19,7 +19,7 @@ interface AnalysisResult {
 const TABLE_SIZE_DIAGNOSTIC_LIMIT = 100;
 
 function formatValidationError(error: z.ZodError): string {
-  return error.errors.map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`).join(', ');
+  return error.issues.map((issue) => `${issue.path.join('.') || '<root>'}: ${issue.message}`).join(', ');
 }
 
 // Definition previously in TOOL_DEFINITIONS

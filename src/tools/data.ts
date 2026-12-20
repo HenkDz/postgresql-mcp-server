@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { DatabaseConnection, sanitizeErrorMessage } from '../utils/connection.js';
+import { DatabaseConnection, sanitizeErrorMessage, type TransactionOptions } from '../utils/connection.js';
 import { McpError, ErrorCode } from '@modelcontextprotocol/sdk/types.js';
 import type { PostgresTool, ToolOutput, GetConnectionStringFn } from '../types/tool.js';
 import {
@@ -7,6 +7,7 @@ import {
   buildWhereClause,
   getReadOnlySqlValidationError,
   hasSqlStatementSeparator,
+  SINGLE_STATEMENT_QUERY_MODE,
   quoteIdent,
   quoteQualifiedIdent,
   type WherePredicate
@@ -34,14 +35,37 @@ const ExecuteQueryInputSchema = z.object({
   timeout: z.number().int().positive().optional().describe('Query timeout in milliseconds')
 }).strict();
 type ExecuteQueryInput = z.infer<typeof ExecuteQueryInputSchema>;
-type QueryConfigWithTimeout = { text: string; values: unknown[]; timeout?: number };
+// node-pg reads the per-query client-side timeout from `query_timeout`.
+type QueryConfigWithTimeout = {
+  text: string;
+  values: unknown[];
+  query_timeout?: number;
+  queryMode?: typeof SINGLE_STATEMENT_QUERY_MODE;
+};
 
-function createQueryConfig(text: string, values: unknown[], timeout?: number): QueryConfigWithTimeout {
+function createQueryConfig(
+  text: string,
+  values: unknown[],
+  timeout?: number,
+  options: { singleStatement?: boolean } = {}
+): QueryConfigWithTimeout {
   const config: QueryConfigWithTimeout = { text, values };
   if (timeout !== undefined) {
-    config.timeout = timeout;
+    config.query_timeout = timeout;
+  }
+  if (options.singleStatement) {
+    config.queryMode = SINGLE_STATEMENT_QUERY_MODE;
   }
   return config;
+}
+
+function createTransactionOptions(readOnly: boolean, timeout?: number): TransactionOptions {
+  const options: TransactionOptions = readOnly ? { readOnly: true } : {};
+  if (timeout !== undefined) {
+    // Enforce the timeout on the server as well, so a slow statement cannot outlive the call.
+    options.statementTimeoutMs = timeout;
+  }
+  return options;
 }
 
 function limitOutputRows(rows: unknown[], maxRows: number): LimitedRows {
@@ -68,6 +92,7 @@ async function executeQuery(
 
     const resolvedConnectionString = getConnectionString(input.connectionString);
     await db.connect(resolvedConnectionString);
+    const queryTimeout = timeout === undefined ? undefined : db.capQueryTimeout(timeout);
 
     const queryParams = parameters || [];
 
@@ -76,39 +101,39 @@ async function executeQuery(
         const limitPlaceholder = `$${queryParams.length + 1}`;
         const finalQuery = `SELECT * FROM (${normalizedQuery}) AS mcp_query LIMIT ${limitPlaceholder}`;
         return await db.transaction(async (client) => {
-          const result = await client.query(createQueryConfig(finalQuery, [...queryParams, limit], timeout));
+          const result = await client.query(createQueryConfig(finalQuery, [...queryParams, limit], queryTimeout, { singleStatement: true }));
           return {
             operation: 'select',
             rowCount: result.rows.length,
             rows: result.rows
           };
-        }, { readOnly: true });
+        }, createTransactionOptions(true, timeout));
       }
 
       case 'count': {
         // Wrap the query in a COUNT to get total rows
         const countQuery = `SELECT COUNT(*) as total FROM (${normalizedQuery}) as subquery`;
         return await db.transaction(async (client) => {
-          const result = await client.query<{ total: number }>(createQueryConfig(countQuery, queryParams, timeout));
+          const result = await client.query<{ total: number }>(createQueryConfig(countQuery, queryParams, queryTimeout, { singleStatement: true }));
           return {
             operation: 'count',
             rowCount: 1,
             result: result.rows[0]?.total || 0
           };
-        }, { readOnly: true });
+        }, createTransactionOptions(true, timeout));
       }
 
       case 'exists': {
         // Wrap the query in an EXISTS check
         const existsQuery = `SELECT EXISTS (${normalizedQuery}) as exists`;
         return await db.transaction(async (client) => {
-          const result = await client.query<{ exists: boolean }>(createQueryConfig(existsQuery, queryParams, timeout));
+          const result = await client.query<{ exists: boolean }>(createQueryConfig(existsQuery, queryParams, queryTimeout, { singleStatement: true }));
           return {
             operation: 'exists',
             rowCount: 1,
             result: result.rows[0]?.exists || false
           };
-        }, { readOnly: true });
+        }, createTransactionOptions(true, timeout));
       }
 
       default:
@@ -131,7 +156,7 @@ export const executeQueryTool: PostgresTool = {
   execute: async (args: unknown, getConnectionStringVal: GetConnectionStringFn): Promise<ToolOutput> => {
     const validationResult = ExecuteQueryInputSchema.safeParse(args);
     if (!validationResult.success) {
-      const errorDetails = validationResult.error.errors.map(e => `${e.path.join('.')}: ${e.message}`).join(', ');
+      const errorDetails = validationResult.error.issues.map(e => `${e.path.join('.')}: ${e.message}`).join(', ');
       return {
         content: [{ type: 'text', text: `Invalid input: ${errorDetails}` }],
         isError: true,
@@ -200,13 +225,13 @@ const WhereOperatorSchema = z.object({
 }).strict().refine((value) => Object.values(value).filter((item) => item !== undefined).length === 1, {
   message: 'Each where predicate must specify exactly one operator'
 });
-const WherePredicateSchema = z.record(z.union([SqlScalarSchema, WhereOperatorSchema]));
+const WherePredicateSchema = z.record(z.string(), z.union([SqlScalarSchema, WhereOperatorSchema]));
 
 const ExecuteMutationInputSchema = z.object({
   connectionString: z.string().optional().describe('PostgreSQL connection string (optional)'),
   operation: z.enum(['insert', 'update', 'delete', 'upsert']).describe('Mutation operation: insert (add rows), update (modify rows), delete (remove rows), upsert (insert or update)'),
   table: z.string().describe('Table name for the operation'),
-  data: z.record(z.unknown()).optional().describe('Data object with column-value pairs (required for insert/update/upsert)'),
+  data: z.record(z.string(), z.unknown()).optional().describe('Data object with column-value pairs (required for insert/update/upsert)'),
   where: z.union([WherePredicateSchema, z.string()]).optional().describe('Structured WHERE predicate for update/delete operations. Legacy string WHERE clauses are rejected; use rawWhere only for trusted local/admin SQL.'),
   rawWhere: z.string().optional().describe('Unsafe raw WHERE SQL clause for trusted local/admin use only'),
   conflictColumns: z.array(z.string()).optional().describe('Columns for conflict resolution in upsert (ON CONFLICT)'),
@@ -368,7 +393,7 @@ export const executeMutationTool: PostgresTool = {
   execute: async (args: unknown, getConnectionStringVal: GetConnectionStringFn): Promise<ToolOutput> => {
     const validationResult = ExecuteMutationInputSchema.safeParse(args);
     if (!validationResult.success) {
-      const errorDetails = validationResult.error.errors.map(e => `${e.path.join('.')}: ${e.message}`).join(', ');
+      const errorDetails = validationResult.error.issues.map(e => `${e.path.join('.')}: ${e.message}`).join(', ');
       return {
         content: [{ type: 'text', text: `Invalid input: ${errorDetails}` }],
         isError: true,
@@ -456,12 +481,13 @@ async function executeSql(
     validateArbitrarySqlExecutionShape(input);
     const resolvedConnectionString = getConnectionString(input.connectionString);
     await db.connect(resolvedConnectionString);
+    const queryTimeout = timeout === undefined ? undefined : db.capQueryTimeout(timeout);
 
     const queryOptions = timeout ? { timeout } : {};
 
     if (transactional) {
       return await db.transaction(async (client) => {
-        const result = await client.query(createQueryConfig(sql, parameters || [], timeout));
+        const result = await client.query(createQueryConfig(sql, parameters || [], queryTimeout));
 
         if (expectRows) {
           const limited = limitOutputRows(result.rows, maxRows);
@@ -481,7 +507,7 @@ async function executeSql(
           rowsAffected: result.rowCount || 0,
           message: `SQL executed successfully in transaction. Rows affected: ${result.rowCount || 0}`
         };
-      });
+      }, createTransactionOptions(false, timeout));
     }
     const result = await db.queryResult(sql, parameters || [], queryOptions);
 
@@ -520,7 +546,7 @@ export const executeSqlTool: PostgresTool = {
   execute: async (args: unknown, getConnectionStringVal: GetConnectionStringFn): Promise<ToolOutput> => {
     const validationResult = ExecuteSqlInputSchema.safeParse(args);
     if (!validationResult.success) {
-      const errorDetails = validationResult.error.errors.map(e => `${e.path.join('.')}: ${e.message}`).join(', ');
+      const errorDetails = validationResult.error.issues.map(e => `${e.path.join('.')}: ${e.message}`).join(', ');
       return {
         content: [{ type: 'text', text: `Invalid input: ${errorDetails}` }],
         isError: true,

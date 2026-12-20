@@ -11,7 +11,7 @@ import {
   ListToolsRequestSchema,
   McpError
 } from '@modelcontextprotocol/sdk/types.js';
-import { zodToJsonSchema } from 'zod-to-json-schema';
+import { toToolInputJsonSchema } from './utils/json-schema.js';
 
 // Import tool types
 import type { PostgresTool, ToolOutput } from './types/tool.js';
@@ -64,7 +64,8 @@ export {
   DEFAULT_MAX_CONNECTIONS,
   DEFAULT_POOL_IDLE_TIMEOUT_MS,
   DEFAULT_QUERY_TIMEOUT_MS,
-  DEFAULT_STATEMENT_TIMEOUT_MS
+  DEFAULT_STATEMENT_TIMEOUT_MS,
+  toToolInputJsonSchema
 };
 
 export interface CliOptions {
@@ -563,7 +564,7 @@ export class PostgreSQLServer {
     return {
       name: tool.name,
       description: tool.description,
-      inputSchema: zodToJsonSchema(tool.inputSchema) as ToolInputJsonSchema,
+      inputSchema: toToolInputJsonSchema(tool.inputSchema) as unknown as ToolInputJsonSchema,
     };
   }
 

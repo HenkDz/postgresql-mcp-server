@@ -138,7 +138,7 @@ describe('manageUsersTool', () => {
 
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Invalid input');
-    expect(result.content[0].text).toContain('Expected integer');
+    expect(result.content[0].text).toContain('expected int, received number');
     expect(mockGetConnectionString).not.toHaveBeenCalled();
     expect(mockDb.connect).not.toHaveBeenCalled();
     expect(mockDb.query).not.toHaveBeenCalled();
