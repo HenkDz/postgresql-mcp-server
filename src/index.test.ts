@@ -18,6 +18,7 @@ import {
 } from './index';
 import type { PostgresTool, ToolOutput } from './types/tool';
 import { executeSqlTool } from './tools/data';
+import { toToolInputJsonSchema } from './utils/json-schema';
 import { DatabaseConnection } from './utils/connection';
 
 function runtimeConfig(overrides: Partial<RuntimeConfig> = {}): RuntimeConfig {
@@ -281,6 +282,27 @@ describe('PostgreSQLServer request boundary', () => {
       type: 'boolean',
       default: false
     });
+  });
+
+  it('omits optional per-tool connection string arguments from listed schemas while they are disabled', () => {
+    const server = new PostgreSQLServer(allTools, runtimeConfig(), { registerSignalHandlers: false });
+
+    const connectionStringArgs = ['connectionString', 'sourceConnectionString', 'targetConnectionString'];
+    const toolsListingConnectionStrings = server.listTools().tools
+      .filter(tool => connectionStringArgs.some(name => name in (tool.inputSchema.properties ?? {})))
+      .map(tool => tool.name);
+
+    // pg_copy_between_databases requires both of its connection strings, so its schema is unchanged.
+    expect(toolsListingConnectionStrings).toEqual(['pg_copy_between_databases']);
+  });
+
+  it('lists unchanged tool schemas when per-tool connection strings are enabled', () => {
+    const server = new PostgreSQLServer(allTools, runtimeConfig({
+      allowToolConnectionString: true
+    }), { registerSignalHandlers: false });
+
+    expect(server.listTools().tools.map(tool => tool.inputSchema))
+      .toEqual(allTools.map(tool => toToolInputJsonSchema(tool.inputSchema)));
   });
 
   it('blocks policy-denied write tools before executing the tool', async () => {
