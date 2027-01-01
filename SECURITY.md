@@ -10,7 +10,7 @@ The default mode is `readonly`. Tools may be listed for MCP discovery, but every
 | --- | --- | --- |
 | `securityMode` | `readonly` | Allows read-only inspection and SELECT-style query tools only. |
 | `allowDestructive` | `false` | Blocks destructive operations even when the selected mode would otherwise allow their risk category. |
-| `allowToolConnectionString` | `false` | Rejects per-tool `connectionString`, `sourceConnectionString`, and `targetConnectionString` arguments. |
+| `allowToolConnectionString` | `false` | Rejects per-tool `connectionString`, `sourceConnectionString`, and `targetConnectionString` arguments, and leaves the optional ones out of listed tool schemas. |
 | `enabledTools` | all listed | Tool discovery remains broad, but calls are still policy-checked. Use `enabledTools` for a stricter allow-list. |
 | filesystem workspace | unset | Import/export tools cannot access files until a workspace is configured. |
 

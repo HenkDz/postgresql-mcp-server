@@ -2,6 +2,8 @@
 
 > **Quick Reference**: This document contains the complete parameter schemas for all 18 tools. No more hunting through multiple docs!
 
+> **Connection strings**: the optional `connectionString` parameters shown below are listed and accepted only when the server runs with `--allow-tool-connection-string`. By default the server uses its own `--connection-string` or `POSTGRES_CONNECTION_STRING`.
+
 ## 🚀 Quick Navigation
 
 | Category | Tools |
