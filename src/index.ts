@@ -137,6 +137,28 @@ export interface ListToolsResult {
   [key: string]: unknown;
 }
 
+const TOOL_CONNECTION_STRING_ARGS = ['connectionString', 'sourceConnectionString', 'targetConnectionString'];
+
+// Per-tool connection strings are rejected at the request boundary unless
+// allowToolConnectionString is set, so optional ones are not advertised either.
+// Required ones (pg_copy_between_databases) are kept so the listed schema still
+// matches the tool's own validation.
+function omitOptionalConnectionStringArgs(schema: ToolInputJsonSchema): ToolInputJsonSchema {
+  if (!schema.properties) {
+    return schema;
+  }
+
+  const required = Array.isArray(schema.required) ? schema.required : [];
+  const properties = { ...schema.properties };
+  for (const name of TOOL_CONNECTION_STRING_ARGS) {
+    if (!required.includes(name)) {
+      delete properties[name];
+    }
+  }
+
+  return { ...schema, properties };
+}
+
 export const DOCUMENTED_CLI_OPTIONS = [
   '--version',
   '--connection-string',
@@ -560,11 +582,12 @@ export class PostgreSQLServer {
   private signalHandlers: Array<{ signal: NodeJS.Signals; handler: NodeJS.SignalsListener }> = [];
   private exitProcess: (code: number) => void;
 
-  private static toolMetadata(tool: PostgresTool): ListedTool {
+  private static toolMetadata(tool: PostgresTool, allowToolConnectionString: boolean): ListedTool {
+    const inputSchema = toToolInputJsonSchema(tool.inputSchema) as unknown as ToolInputJsonSchema;
     return {
       name: tool.name,
       description: tool.description,
-      inputSchema: toToolInputJsonSchema(tool.inputSchema) as unknown as ToolInputJsonSchema,
+      inputSchema: allowToolConnectionString ? inputSchema : omitOptionalConnectionStringArgs(inputSchema),
     };
   }
 
@@ -590,7 +613,7 @@ export class PostgreSQLServer {
       {
         capabilities: {
           tools: this.enabledTools.reduce((acc, tool) => {
-            acc[tool.name] = PostgreSQLServer.toolMetadata(tool);
+            acc[tool.name] = PostgreSQLServer.toolMetadata(tool, this.allowToolConnectionString);
             return acc;
           }, {} as Record<string, ListedTool>),
         },
@@ -828,7 +851,7 @@ export class PostgreSQLServer {
 
   listTools(): ListToolsResult {
     return {
-      tools: this.enabledTools.map(tool => PostgreSQLServer.toolMetadata(tool)),
+      tools: this.enabledTools.map(tool => PostgreSQLServer.toolMetadata(tool, this.allowToolConnectionString)),
     };
   }
 
